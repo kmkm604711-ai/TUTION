@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>등록금 책정 대시보드 - 관리자</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="xlsx.full.min.js"></script><script src="common.js"></script>
+<script>document.write('<style>'+BASE_CSS+'</style>')</script></head>
+<body>
+<header>
+  <h1>🛠 등록금 책정 대시보드 · 관리자</h1>
+  <label>연도 <select id="year"></select></label>
+  <button onclick="addYear()">+ 연도 추가</button>
+  <a class="btn" href="user.html" target="_blank">사용자 화면 ↗</a>
+  <button class="pri" onclick="exportXlsx(false)">⬇ 엑셀 다운로드(선택연도)</button>
+</header>
+<main>
+  <div class="note">여기서 입력·저장한 값이 <b>사용자 화면</b>에 그대로 반영됩니다(같은 브라우저의 저장소 사용). 다른 PC로 옮길 때는 아래 「백업/복원」을 사용하세요.
+  <b>등록금은 1학기 기준(원)</b>이며, 연간 = 학기 × 2 입니다.</div>
+
+  <div class="card noprint">
+    <h2>엑셀 일괄 처리</h2>
+    <div class="row">
+      <button class="sec" onclick="template()">양식(템플릿) 다운로드</button>
+      <label class="btn sec">엑셀 업로드(등록금+학생수)<input type="file" accept=".xlsx,.xls,.csv" hidden onchange="upload(this,false)"></label>
+      <button class="sec" onclick="exportXlsx(true)">전체 연도 엑셀 다운로드</button>
+      <span class="mut">양식: 연도 | 단과대학(선택) | 학과 | 학년 | 학기등록금(원) | 정원내 | 정원외 | 수업연한 (학과·학년당 1행, 여러 연도 한 번에 가능)</span>
+    </div>
+    <div class="row">
+      <button class="sec" onclick="backup()">백업(JSON) 저장</button>
+      <label class="btn sec">복원(JSON)<input type="file" accept=".json" hidden onchange="restore(this)"></label>
+      <button class="red" onclick="resetAll()">예시 데이터로 초기화</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span id="ytitle"></span> 학과별·학년별 등록금 / 학생수 입력</h2>
+    <div class="row noprint">
+      <span>학과 조회 <span id="fPick"></span></span> <span>학과목록에서 추가 <span id="aPick"></span></span> <button onclick="addDept()">+ 직접 입력 추가</button>
+      <button class="sec" onclick="copyPrev()">전년도 데이터 복사해 오기</button>
+      <button class="sec" onclick="bulkRate()">선택연도 등록금 일괄 인상(%)</button>
+      <button class="red" onclick="delYear()">이 연도 삭제</button>
+      <span class="mut">셀 수정 시 자동 저장</span>
+    </div>
+    <div class="scroll"><table id="tbl"></table></div>
+  </div>
+  <div class="card"><h2>사용자 화면 미리보기 요약</h2><div id="sum" class="kpis"></div></div>
+</main>
+<script>
+let db = loadDB(), Y = null, FP, AP;
+const $ = id => document.getElementById(id);
+function init(sel) {
+  const ys = yearsOf(db); if (!ys.length) { db.years[new Date().getFullYear()] = []; saveDB(db); return init(); }
+  Y = sel || Y || ys[ys.length - 1];
+  $('year').innerHTML = ys.map(y => `<option ${y == Y ? 'selected' : ''}>${y}</option>`).join('');
+  $('year').onchange = e => { Y = +e.target.value; render(); };
+  if (!FP) {
+    FP = deptPicker($('fPick'), { getList: () => db.years[Y] || [], onChange: () => render() });
+    AP = deptPicker($('aPick'), {
+      getList: () => { const have = new Set((db.years[Y] || []).map(d => d.name)); return DEPT_MASTER.filter(m => !have.has(m[1])).map(m => ({ name: m[1], years: m[2] })); },
+      onChange: a => { if (!a[0]) return; const d = blank(a[0], ''); d.years = MASTER[a[0]][2]; db.years[Y].push(d); saveDB(db); render(); }
+    });
+  }
+  render();
+}
+function render() {
+  $('ytitle').textContent = Y + '학년도';
+  FP.refresh(); AP.refresh();
+  const fn = FP.get()[0], list = (db.years[Y] || []).map((d, i) => [d, i]).filter(([d]) => !fn || d.name === fn);
+  let h = `<tr><th rowspan=2>No</th><th rowspan=2>학과</th><th rowspan=2>수업연한</th>` +
+    GRADES.map(g => `<th colspan=3>${g}학년</th>`).join('') + `<th rowspan=2>정원내 합</th><th rowspan=2>정원외 합</th><th rowspan=2 class="noprint">삭제</th></tr><tr>` +
+    GRADES.map(() => '<th>학기등록금</th><th>정원내</th><th>정원외</th>').join('') + '</tr>';
+  list.forEach(([d, i]) => {
+    const c = calc(d), yl = yearsOfDept(d), tag = (noteOf(d) ? ` <span class="tag del">${esc(noteOf(d))}</span>` : '') + (adultOf(d) ? ` <span class="tag adult">${esc(adultOf(d))}</span>` : '');
+    h += `<tr><td>${i + 1}</td><td class="l"><input type="text" style="text-align:left;width:160px" value="${esc(d.name)}" onchange="setF(${i},'name',this.value)">${tag}</td>
+    <td><select onchange="setY(${i},this.value)">${[2, 3, 4].map(n => `<option value="${n}" ${n === yl ? 'selected' : ''}>${n}년제</option>`).join('')}</select></td>` +
+      GRADES.map(g => { const x = g > yl ? 'disabled style="background:#eee"' : ''; return `<td><input type="number" ${x} value="${num(d.tuition[g])}" onchange="setT(${i},${g},this.value)"></td>
+      <td><input type="number" ${x} value="${num((d.students[g] || {}).quota)}" onchange="setS(${i},${g},'quota',this.value)"></td>
+      <td><input type="number" ${x} value="${num((d.students[g] || {}).over)}" onchange="setS(${i},${g},'over',this.value)"></td>`; }).join('') +
+      `<td id="q${i}">${c.quota}</td><td id="o${i}">${c.over}</td><td class="noprint"><button class="red" onclick="delDept(${i})">×</button></td></tr>`;
+  });
+  $('tbl').innerHTML = h;
+  summary();
+}
+function summary() {
+  const list = db.years[Y] || [], prevL = db.years[Y - 1];
+  let q = 0, o = 0, ra = 0, rq = 0, pq = 0;
+  list.forEach(d => { const c = calc(d); q += c.quota; o += c.over; ra += c.yearAll; rq += c.yearQuota; const p = findDept(prevL, d); if (p) pq += calc(p).yearQuota; });
+  const r = prevL && pq ? (rq / pq - 1) * 100 : null;
+  $('sum').innerHTML = [['학과 수', list.length + '개'], ['재학생(정원내/외)', q + ' / ' + o], ['연간 등록금수입(전체)', won(ra) + '원'], ['연간 등록금수입(정원내)', won(rq) + '원'], ['전년대비(정원내)', pct(r)]]
+    .map(([a, b]) => `<div class="kpi"><small>${a}</small><b>${b}</b></div>`).join('');
+}
+function refreshRow(i) { const c = calc(db.years[Y][i]); $('q' + i).textContent = c.quota; $('o' + i).textContent = c.over; summary(); }
+function setY(i, v) { db.years[Y][i].years = +v; saveDB(db); render(); }
+function setF(i, k, v) { db.years[Y][i][k] = v.trim(); saveDB(db); }
+function setT(i, g, v) { db.years[Y][i].tuition[g] = num(v); saveDB(db); summary(); }
+function setS(i, g, k, v) { db.years[Y][i].students[g][k] = num(v); saveDB(db); refreshRow(i); }
+function blank(name, college) { const d = { college: college || '', name, tuition: {}, students: {} }; GRADES.forEach(g => { d.tuition[g] = 0; d.students[g] = { quota: 0, over: 0 }; }); return d; }
+function addDept() { const n = prompt('학과명'); if (!n) return; const y = num(prompt('수업연한(2~4)', '3')) || 3; const d = blank(n.trim(), ''); d.years = Math.min(4, Math.max(1, y)); db.years[Y].push(d); saveDB(db); render(); }
+function delDept(i) { if (confirm(db.years[Y][i].name + ' 삭제?')) { db.years[Y].splice(i, 1); saveDB(db); render(); } }
+function addYear() {
+  const ys = yearsOf(db); let y = prompt('추가할 연도(과거 연도도 가능)', ys.length ? ys[ys.length - 1] + 1 : new Date().getFullYear());
+  y = num(y); if (!y) return; if (db.years[y]) { alert('이미 있는 연도입니다.'); return init(y); }
+  const src = db.years[y - 1] || db.years[ys[ys.length - 1]];
+  db.years[y] = src && confirm('가까운 연도의 학과 구성/값을 복사해서 시작할까요?\n(취소 = 빈 학과 목록)') ? JSON.parse(JSON.stringify(src)) : [];
+  saveDB(db); init(y);
+}
+function delYear() { if (confirm(Y + '학년도 데이터를 삭제할까요?')) { delete db.years[Y]; saveDB(db); Y = null; init(); } }
+function copyPrev() {
+  const p = db.years[Y - 1]; if (!p) return alert('전년도 데이터가 없습니다.');
+  if ((db.years[Y] || []).length && !confirm('현재 입력값을 전년도 값으로 덮어씁니다.')) return;
+  db.years[Y] = JSON.parse(JSON.stringify(p)); saveDB(db); render();
+}
+function bulkRate() {
+  const r = prompt('전 학과·학년 등록금에 적용할 인상률(%)', '3'); if (r === null) return; const k = 1 + num(r) / 100;
+  db.years[Y].forEach(d => GRADES.forEach(g => d.tuition[g] = Math.round(num(d.tuition[g]) * k / 1000) * 1000)); saveDB(db); render();
+}
+function exportXlsx(all) {
+  const ys = all ? yearsOf(db) : [Y];
+  downloadXlsx(all ? '등록금_전체연도.xlsx' : `등록금_${Y}.xlsx`, [['등록금', [HEAD, ...rowsOf(db, ys)], [8, 16, 18, 6, 16, 8, 8]]]);
+}
+function template() { downloadXlsx('등록금_업로드양식.xlsx', [['등록금', [HEAD, ...rowsOf(db, [Y])], [8, 16, 18, 6, 16, 8, 8]]]); }
+function upload(el, only) {
+  const f = el.files[0]; if (!f) return;
+  readXlsx(f, rows => {
+    const n = mergeRows(db, rows, only); saveDB(db); el.value = '';
+    alert(n + '행을 반영했습니다.'); init(Y && db.years[Y] ? Y : null);
+  });
+}
+function backup() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(db)], { type: 'application/json' })); a.download = 'tuition_backup.json'; a.click(); }
+function restore(el) { const f = el.files[0]; if (!f) return; const fr = new FileReader(); fr.onload = e => { try { const d = JSON.parse(e.target.result); if (!d.years) throw 0; db = d; saveDB(db); Y = null; init(); alert('복원 완료'); } catch (x) { alert('올바른 백업 파일이 아닙니다.'); } }; fr.readAsText(f); }
+function resetAll() { if (confirm('모든 데이터를 예시 데이터로 초기화합니다. 계속할까요?')) { db = seed(); saveDB(db); Y = null; init(); } }
+init();
+</script></body></html>

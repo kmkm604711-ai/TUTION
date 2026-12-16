@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>등록금 책정 대시보드 - 사용자</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="xlsx.full.min.js"></script><script src="common.js"></script>
+<script>document.write('<style>'+BASE_CSS+'</style>')</script></head>
+<body>
+<header>
+  <h1>📊 등록금 책정 대시보드</h1>
+  <label>연도 <select id="year"></select></label>
+  <label>학과 <span id="deptPick"></span></label>
+  <label>학년 <select id="grade"><option value="0">전체</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+  <a class="btn" href="admin.html" target="_blank">관리자 ↗</a>
+  <button class="pri" onclick="exportMain()">⬇ 엑셀 반출</button>
+</header>
+<main>
+  <div class="tabs noprint" id="tabs">
+    <button data-t="dash" class="on">종합 현황</button>
+    <button data-t="stu">학생수 명세서</button>
+    <button data-t="fee">등록금 명세서</button>
+    <button data-t="rate">인상률 5년 추이</button>
+  </div>
+
+  <section id="dash">
+    <div class="kpis" id="kpis"></div>
+    <div class="card noprint">
+      <h2>가) 연간 등록금 인상률 수동 반영 <span class="mut" style="font-weight:normal">(전년도 등록금 기준 시뮬레이션 · 저장된 원본은 바뀌지 않음)</span></h2>
+      <div class="row">
+        인상률 <input type="number" id="simRate" step="0.1" value="3" style="width:80px"> %
+        <label><input type="radio" name="scope" value="all" checked> 전체 학과</label>
+        <label><input type="radio" name="scope" value="sel"> 선택 학과</label>
+        <span id="simPick"></span>
+        <button onclick="applySim()">반영</button><button class="sec" onclick="clearSim()">해제</button>
+        <span id="simState" class="mut"></span>
+      </div>
+      <div class="mut">선택 학과: 목록에서 여러 개 체크할 수 있습니다(검색·삭제예정·성인학습자 탭 사용 가능). 상단 「학과」 필터와는 별개입니다.</div>
+    </div>
+    <div class="card"><h2>학과별·학년별 등록금수입 <span class="mut" style="font-weight:normal" id="dashNote"></span></h2>
+      <div class="scroll"><table id="tbl"></table></div></div>
+  </section>
+
+  <section id="stu" class="hide">
+    <div class="card"><div class="row noprint">
+      <button onclick="window.print()">🖨 출력</button>
+      <button class="sec" onclick="exportStu()">엑셀 다운로드</button>
+      <button class="sec" onclick="stuTemplate()">업로드 양식 받기</button>
+      <label class="btn sec">학생수 엑셀 업로드(수동)<input type="file" accept=".xlsx,.xls,.csv" hidden onchange="uploadStu(this)"></label>
+      <span class="mut">업로드는 선택한 양식의 정원내/정원외 학생수만 반영합니다.</span></div>
+      <h2 id="stuTitle"></h2><div class="scroll"><table id="stuTbl"></table></div></div>
+  </section>
+
+  <section id="fee" class="hide">
+    <div class="card"><div class="row noprint">
+      <button onclick="window.print()">🖨 출력</button><button class="sec" onclick="exportFee()">엑셀 다운로드</button></div>
+      <h2 id="feeTitle"></h2><div class="scroll"><table id="feeTbl"></table></div></div>
+  </section>
+
+  <section id="rate" class="hide">
+    <div class="card"><h2 id="rateTitle"></h2>
+      <div class="row noprint"><button class="sec" onclick="exportRate()">엑셀 다운로드</button>
+      <span class="mut">전년대비 인상률(정원내 기준). 단가 = 학생수를 고정하고 등록금 단가만 비교, 수입 = 학생수 변동 포함.</span></div>
+      <div class="scroll"><table id="rateTbl"></table></div></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let db = loadDB(), Y, SIM = null;
+try { SIM = JSON.parse(localStorage.getItem('tuitionSIM')); } catch (e) { }
+
+function init() {
+  db = loadDB(); const ys = yearsOf(db);
+  Y = (Y && db.years[Y]) ? Y : ys[ys.length - 1];
+  $('year').innerHTML = ys.map(y => `<option ${y == Y ? 'selected' : ''}>${y}</option>`).join('');
+  fillDepts(); renderAll();
+}
+let PK, SP;
+function fillDepts() {
+  if (!PK) {
+    PK = deptPicker($('deptPick'), { getList: () => db.years[Y] || [], onChange: () => renderAll() });
+    SP = deptPicker($('simPick'), { multi: true, getList: () => db.years[Y] || [] });
+  }
+  PK.refresh(); SP.refresh();
+}
+$('year').onchange = e => { Y = +e.target.value; SIM = null; localStorage.removeItem('tuitionSIM'); fillDepts(); renderAll(); };
+$('grade').onchange = () => renderAll();
+$('tabs').onclick = e => { const t = e.target.dataset.t; if (!t) return; [...$('tabs').children].forEach(b => b.classList.toggle('on', b === e.target)); ['dash', 'stu', 'fee', 'rate'].forEach(s => $(s).classList.toggle('hide', s !== t)); };
+
+/* 시뮬레이션이 반영된 학과 객체 */
+function effDept(d) {
+  if (!SIM || SIM.year !== Y || !(SIM.all || SIM.depts.includes(d.name))) return d;
+  const base = findDept(db.years[Y - 1], d) || d, t = {};
+  GRADES.forEach(g => t[g] = Math.round(num(base.tuition[g]) * (1 + SIM.rate / 100) / 1000) * 1000);
+  return { ...d, tuition: t };
+}
+function depts() { const f = PK ? PK.get()[0] : ''; return (db.years[Y] || []).filter(d => !f || d.name === f).map(effDept); }
+function gSel(d) { const g = +$('grade').value, ok = gradesOfDept(d); return g ? ok.filter(x => x === g) : ok; }
+function applySim() {
+  const all = document.querySelector('[name=scope]:checked').value === 'all';
+  const sel = SP.get();
+  if (!all && !sel.length) return alert('학과를 선택하세요.');
+  SIM = { year: Y, rate: num($('simRate').value), all, depts: sel };
+  localStorage.setItem('tuitionSIM', JSON.stringify(SIM)); renderAll();
+}
+function clearSim() { SIM = null; localStorage.removeItem('tuitionSIM'); renderAll(); }
+
+function renderAll() { renderDash(); renderStu(); renderFee(); renderRate(); }
+
+function renderDash() {
+  const L = depts(), P = db.years[Y - 1];
+  let T = { q: 0, o: 0, sem: 0, yr: 0, yrQ: 0 }, pQ = 0;
+  let h = `<tr><th rowspan=2>학과</th><th rowspan=2>수업연한</th><th rowspan=2>학년</th><th rowspan=2>학기등록금</th><th colspan=2>학생수</th><th colspan=2>등록금수입</th><th rowspan=2>연간수입<br>(정원내)</th><th rowspan=2>전년대비<br>(정원내)</th></tr><tr><th>정원내</th><th>정원외</th><th>학기</th><th>연간</th></tr>`;
+  L.forEach(d => {
+    let sq = 0, so = 0, ss = 0, sy = 0, syq = 0; const gs = gSel(d);
+    gs.forEach(g => {
+      const s = d.students[g] || { quota: 0, over: 0 }, t = num(d.tuition[g]), sem = t * (num(s.quota) + num(s.over));
+      sq += num(s.quota); so += num(s.over); ss += sem; sy += sem * 2; syq += t * num(s.quota) * 2;
+      h += `<tr><td class="l">${esc(d.name)}</td><td>${yearsOfDept(d)}년제</td><td>${g}</td><td>${won(t)}</td><td>${s.quota}</td><td>${s.over}</td><td>${won(sem)}</td><td>${won(sem * 2)}</td><td>${won(t * num(s.quota) * 2)}</td><td></td></tr>`;
+    });
+    const pd = P && findDept(P, d); let pr = 0;
+    if (pd) gs.forEach(g => pr += num(pd.tuition[g]) * num((pd.students[g] || {}).quota) * 2);
+    pQ += pr;
+    h += `<tr class="sub"><td class="l" colspan=3>${esc(d.name)} 소계${noteOf(d) ? ' <span class="tag del">' + esc(noteOf(d)) + '</span>' : ''}</td><td></td><td>${sq}</td><td>${so}</td><td>${won(ss)}</td><td>${won(sy)}</td><td>${won(syq)}</td><td class="${syq >= pr ? 'up' : 'dn'}">${pd && pr ? pct((syq / pr - 1) * 100) : '-'}</td></tr>`;
+    T.q += sq; T.o += so; T.sem += ss; T.yr += sy; T.yrQ += syq;
+  });
+  $('tbl').innerHTML = h;
+  const r = P && pQ ? (T.yrQ / pQ - 1) * 100 : null;
+  $('kpis').innerHTML = [['재학생 (정원내 / 정원외)', `${T.q.toLocaleString()} / ${T.o.toLocaleString()}`], ['학기 등록금수입', won(T.sem) + '원'], ['연간 등록금수입(전체)', won(T.yr) + '원'], ['연간 등록금수입(정원내)', won(T.yrQ) + '원'], ['전년대비 인상률(정원내)', pct(r)]]
+    .map(([a, b], i) => `<div class="kpi"><small>${a}</small><b class="${i == 4 && r != null ? (r >= 0 ? 'up' : 'dn') : ''}">${b}</b></div>`).join('');
+  $('simState').textContent = SIM && SIM.year === Y ? `▶ 시뮬레이션 적용중: ${SIM.rate}% (${SIM.all ? '전체' : SIM.depts.join(', ')})` : '';
+  $('dashNote').textContent = SIM && SIM.year === Y ? '※ 인상률 시뮬레이션 반영값' : '';
+}
+
+function renderStu() {
+  const L = depts();
+  $('stuTitle').textContent = `${Y}학년도 학과별 학생수 명세서`;
+  let h = `<tr><th rowspan=2>학과</th><th rowspan=2>수업연한</th>${GRADES.map(g => `<th colspan=3>${g}학년</th>`).join('')}<th colspan=3>합계</th></tr><tr>${[...GRADES, 0].map(() => '<th>정원내</th><th>정원외</th><th>계</th>').join('')}</tr>`;
+  const tot = { 1: [0, 0], 2: [0, 0], 3: [0, 0], 4: [0, 0] }; let tq = 0, to = 0;
+  L.forEach(d => {
+    h += `<tr><td class="l">${esc(d.name)}</td><td>${yearsOfDept(d)}년제</td>`; let q = 0, o = 0;
+    GRADES.forEach(g => { if (g > yearsOfDept(d)) { h += '<td class="mut">-</td><td class="mut">-</td><td class="mut">-</td>'; return; } const s = d.students[g] || {}, a = num(s.quota), b = num(s.over); q += a; o += b; tot[g][0] += a; tot[g][1] += b; h += `<td>${a}</td><td>${b}</td><td>${a + b}</td>`; });
+    tq += q; to += o; h += `<td>${q}</td><td>${o}</td><td><b>${q + o}</b></td></tr>`;
+  });
+  h += `<tr class="sub"><td class="l" colspan=2>합 계</td>${GRADES.map(g => `<td>${tot[g][0]}</td><td>${tot[g][1]}</td><td>${tot[g][0] + tot[g][1]}</td>`).join('')}<td>${tq}</td><td>${to}</td><td>${tq + to}</td></tr>`;
+  $('stuTbl').innerHTML = h;
+}
+function renderFee() {
+  const L = depts();
+  $('feeTitle').textContent = `${Y}학년도 학과별 등록금 명세서 (1학기 기준, 원)` + (SIM && SIM.year === Y ? ' ※시뮬레이션 반영' : '');
+  let h = `<tr><th>학과</th><th>수업연한</th>${GRADES.map(g => `<th>${g}학년 학기</th>`).join('')}<th>평균(학기)</th><th>연간 평균</th><th>전년대비 단가</th></tr>`;
+  L.forEach(d => {
+    const gl = gradesOfDept(d), v = GRADES.map(g => g <= gl.length ? num(d.tuition[g]) : null), avg = gl.reduce((a, g) => a + num(d.tuition[g]), 0) / gl.length;
+    const p = findDept(db.years[Y - 1], d), r = p ? rateVs(d, p).unit : null;
+    h += `<tr><td class="l">${esc(d.name)}</td><td>${yearsOfDept(d)}년제</td>${v.map(x => x == null ? '<td class="mut">-</td>' : `<td>${won(x)}</td>`).join('')}<td>${won(avg)}</td><td>${won(avg * 2)}</td><td>${pct(r)}</td></tr>`;
+  });
+  $('feeTbl').innerHTML = h;
+}
+
+function rateRows() {
+  const ys = yearsOf(db).filter(y => y <= Y).slice(-5), L = depts();
+  const unitOf = (list, y) => { // 한 학과 목록 -> 해당 연도 전년대비
+    let c = 0, p = 0, rc = 0, rp = 0;
+    list.forEach(d => { const pd = findDept(db.years[y - 1], d); if (!pd) return; const e = y === Y ? d : d;
+      gradesOfDept(e).forEach(g => { const n = num((e.students[g] || {}).quota); c += num(e.tuition[g]) * n; p += num(pd.tuition[g]) * n; rc += num(e.tuition[g]) * n; rp += num(pd.tuition[g]) * num((pd.students[g] || {}).quota); }); });
+    return { unit: p ? (c / p - 1) * 100 : null, rev: rp ? (rc / rp - 1) * 100 : null };
+  };
+  const get = (d, y) => y === Y ? d : findDept(db.years[y], d);
+  const out = L.map(d => ({ name: d.name, vals: ys.map(y => { const cur = get(d, y); return cur ? unitOf([cur], y) : { unit: null, rev: null }; }) }));
+  const tot = ys.map(y => unitOf(L.map(d => get(d, y)).filter(Boolean), y));
+  return { ys, out, tot };
+}
+function renderRate() {
+  const { ys, out, tot } = rateRows();
+  $('rateTitle').textContent = `등록금 인상률 추이 (${ys[0]}~${ys[ys.length - 1]}, 최대 5년 · 정원내 기준)`;
+  const cell = v => v == null ? '<td class="mut">-</td>' : `<td class="${v >= 0 ? 'up' : 'dn'}">${pct(v)}</td>`;
+  let h = `<tr><th rowspan=2>학과</th>${ys.map(y => `<th colspan=2>${y}</th>`).join('')}</tr><tr>${ys.map(() => '<th>단가</th><th>수입</th>').join('')}</tr>`;
+  out.forEach(r => h += `<tr><td class="l">${esc(r.name)}</td>${r.vals.map(v => cell(v.unit) + cell(v.rev)).join('')}</tr>`);
+  h += `<tr class="sub"><td class="l">전체</td>${tot.map(v => cell(v.unit) + cell(v.rev)).join('')}</tr>`;
+  $('rateTbl').innerHTML = h;
+}
+
+/* 엑셀 */
+function exportMain() {
+  const aoa = [['연도', '수업연한', '학과', '학년', '학기등록금', '정원내', '정원외', '학기수입', '연간수입', '연간수입(정원내)']];
+  depts().forEach(d => gSel(d).forEach(g => { const s = d.students[g] || {}, t = num(d.tuition[g]), sem = t * (num(s.quota) + num(s.over)); aoa.push([Y, yearsOfDept(d) + '년제', d.name, g, t, num(s.quota), num(s.over), sem, sem * 2, t * num(s.quota) * 2]); }));
+  const { ys, out, tot } = rateRows();
+  const ra = [['학과', ...ys.flatMap(y => [y + ' 단가', y + ' 수입'])]];
+  out.forEach(r => ra.push([r.name, ...r.vals.flatMap(v => [fmt(v.unit), fmt(v.rev)])])); ra.push(['전체', ...tot.flatMap(v => [fmt(v.unit), fmt(v.rev)])]);
+  downloadXlsx(`등록금_종합_${Y}.xlsx`, [['종합', aoa, [8, 16, 18, 6, 14, 8, 8, 16, 16, 16]], ['인상률', ra, [18]]]);
+}
+const fmt = v => v == null ? '' : +v.toFixed(2);
+function tblToAoa(id) { return [...$(id).rows].map(r => [...r.cells].map(c => c.textContent)); }
+function exportStu() { downloadXlsx(`학생수명세서_${Y}.xlsx`, [['학생수명세서', tblToAoa('stuTbl')]]); }
+function exportFee() { downloadXlsx(`등록금명세서_${Y}.xlsx`, [['등록금명세서', tblToAoa('feeTbl')]]); }
+function exportRate() { downloadXlsx(`등록금인상률_${Y}.xlsx`, [['인상률', tblToAoa('rateTbl')]]); }
+function stuTemplate() { downloadXlsx(`학생수_업로드양식_${Y}.xlsx`, [['학생수', [HEAD, ...rowsOf(db, [Y])], [8, 16, 18, 6, 16, 8, 8]]]); }
+function uploadStu(el) {
+  const f = el.files[0]; if (!f) return;
+  readXlsx(f, rows => { const n = mergeRows(db, rows, true); saveDB(db); el.value = ''; alert(`학생수 ${n}행을 반영했습니다.`); init(); });
+}
+window.addEventListener('storage', () => init());
+init();
+</script></body></html>
